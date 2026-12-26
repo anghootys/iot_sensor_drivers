@@ -10,8 +10,8 @@
   "connections": [
     [ "esp:TX", "$serialMonitor:RX", "", [] ],
     [ "esp:RX", "$serialMonitor:TX", "", [] ],
-    [ "esp:3V3", "lcd:VCC", "red", [] ],
-    [ "esp:GND.1", "lcd:GND", "black", [] ],
+    [ "esp:3V3", "lcd:VDD", "red", [] ],
+    [ "esp:GND.1", "lcd:VSS", "black", [] ],
     [ "esp:GND.1", "lcd:RW", "gray", [] ],
     [ "esp:25", "lcd:RS", "orange", [] ],
     [ "esp:26", "lcd:E", "green", [] ],
