@@ -243,6 +243,7 @@ HttpOutput PlatformDriver::performHttpRequest_(const char* method,
 // -------------------- HTTP sending --------------------
 
 DriverStatus PlatformDriver::sendHttpTelemetry(const String& jsonPayload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
   if (jsonPayload.isEmpty()) return DriverStatus::InvalidConfig;
   const HttpOutput output = performHttpRequest_("POST", "telemetry", jsonPayload,
                                                  httpConfig_.timeoutMs, true);
@@ -250,11 +251,13 @@ DriverStatus PlatformDriver::sendHttpTelemetry(const String& jsonPayload) {
 }
 
 DriverStatus PlatformDriver::sendHttpTelemetry(const JsonPayload& payload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
   if (!jsonReady(payload)) return DriverStatus::InvalidConfig;
   return sendHttpTelemetry(payload.toString());
 }
 
 DriverStatus PlatformDriver::sendHttpAttributes(const String& jsonPayload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
   if (jsonPayload.isEmpty()) return DriverStatus::InvalidConfig;
   const HttpOutput output = performHttpRequest_("POST", "attributes", jsonPayload,
                                                  httpConfig_.timeoutMs, true);
@@ -262,6 +265,7 @@ DriverStatus PlatformDriver::sendHttpAttributes(const String& jsonPayload) {
 }
 
 DriverStatus PlatformDriver::sendHttpAttributes(const JsonPayload& payload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
   if (!jsonReady(payload)) return DriverStatus::InvalidConfig;
   return sendHttpAttributes(payload.toString());
 }
@@ -312,6 +316,7 @@ HttpOutput PlatformDriver::receiveHttpRpc(unsigned long timeoutMs) {
 
 DriverStatus PlatformDriver::sendHttpRpcResponse(unsigned int requestId,
                                                   const String& jsonPayload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
   if (requestId == 0 || jsonPayload.isEmpty()) return DriverStatus::InvalidConfig;
   String resource = "rpc/";
   resource += String(requestId);
@@ -322,6 +327,7 @@ DriverStatus PlatformDriver::sendHttpRpcResponse(unsigned int requestId,
 
 DriverStatus PlatformDriver::sendHttpRpcResponse(unsigned int requestId,
                                                   const JsonPayload& payload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
   if (requestId == 0 || !jsonReady(payload)) return DriverStatus::InvalidConfig;
   return sendHttpRpcResponse(requestId, payload.toString());
 }
@@ -386,21 +392,25 @@ void PlatformDriver::disconnectMqtt() {
 // -------------------- MQTT publishing --------------------
 
 DriverStatus PlatformDriver::sendMqttTelemetry(const String& jsonPayload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (jsonPayload.isEmpty()) return DriverStatus::InvalidConfig;
   return publishMqtt(TELEMETRY_TOPIC, jsonPayload);
 }
 
 DriverStatus PlatformDriver::sendMqttTelemetry(const JsonPayload& payload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (!jsonReady(payload)) return DriverStatus::InvalidConfig;
   return sendMqttTelemetry(payload.toString());
 }
 
 DriverStatus PlatformDriver::sendMqttAttributes(const String& jsonPayload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (jsonPayload.isEmpty()) return DriverStatus::InvalidConfig;
   return publishMqtt(ATTRIBUTES_TOPIC, jsonPayload);
 }
 
 DriverStatus PlatformDriver::sendMqttAttributes(const JsonPayload& payload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (!jsonReady(payload)) return DriverStatus::InvalidConfig;
   return sendMqttAttributes(payload.toString());
 }
@@ -426,6 +436,7 @@ DriverStatus PlatformDriver::publishMqtt(const char* topic,
 
 DriverStatus PlatformDriver::publishMqtt(const char* topic,
                                          const JsonPayload& payload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (!jsonReady(payload)) return DriverStatus::InvalidConfig;
   return publishMqtt(topic, payload.toString());
 }
@@ -548,6 +559,7 @@ DriverStatus PlatformDriver::subscribeMqttRpc() {
 
 DriverStatus PlatformDriver::sendMqttRpcResponse(unsigned int requestId,
                                                   const String& jsonPayload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (requestId == 0 || jsonPayload.isEmpty()) return DriverStatus::InvalidConfig;
   String responseTopic = "v1/devices/me/rpc/response/";
   responseTopic += String(requestId);
@@ -556,6 +568,7 @@ DriverStatus PlatformDriver::sendMqttRpcResponse(unsigned int requestId,
 
 DriverStatus PlatformDriver::sendMqttRpcResponse(unsigned int requestId,
                                                   const JsonPayload& payload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
   if (requestId == 0 || !jsonReady(payload)) return DriverStatus::InvalidConfig;
   return sendMqttRpcResponse(requestId, payload.toString());
 }
