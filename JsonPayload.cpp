@@ -14,7 +14,7 @@ String quoted(const String& value) {
 }  // namespace
 
 String JsonPayload::escape_(const char* value) {
-  static const char* HEX = "0123456789ABCDEF";
+  static const char kHexDigits[] = "0123456789ABCDEF";
   String escaped;
   if (value == nullptr) return escaped;
 
@@ -31,8 +31,8 @@ String JsonPayload::escape_(const char* value) {
       default:
         if (*p < 0x20) {
           escaped += "\\u00";
-          escaped += HEX[(*p >> 4) & 0x0F];
-          escaped += HEX[*p & 0x0F];
+          escaped += kHexDigits[(*p >> 4) & 0x0F];
+          escaped += kHexDigits[*p & 0x0F];
         } else {
           escaped += static_cast<char>(*p);
         }
@@ -121,7 +121,7 @@ JsonPayload& JsonPayload::add(const char* key, float value, uint8_t decimals) {
     return *this;
   }
   if (decimals > 9) decimals = 9;
-  return addField_(key, String(value, decimals));
+  return addField_(key, String(value, static_cast<unsigned int>(decimals)));
 }
 
 JsonPayload& JsonPayload::add(const char* key, double value, uint8_t decimals) {
@@ -130,7 +130,7 @@ JsonPayload& JsonPayload::add(const char* key, double value, uint8_t decimals) {
     return *this;
   }
   if (decimals > 9) decimals = 9;
-  return addField_(key, String(value, decimals));
+  return addField_(key, String(value, static_cast<unsigned int>(decimals)));
 }
 
 JsonPayload& JsonPayload::addJson(const char* key, const char* json) {

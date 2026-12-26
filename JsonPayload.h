@@ -3,7 +3,7 @@
 
 #include <Arduino.h>
 
-// Builds a JSON object for ThingsBoard telemetry, attributes and RPC
+// Builds a JSON object for ThingsBoard MQTT telemetry, attributes and RPC
 // responses. Normal values are escaped by the builder; addJson() is the
 // escape hatch for an already valid nested JSON value.
 //
@@ -13,7 +13,6 @@
 //   payload.add("humidity", 60);
 //   payload.addBoolean("online", true);
 //   platform.sendMqttTelemetry(payload);
-//   platform.sendHttpTelemetry(payload);
 class JsonPayload {
  public:
   JsonPayload() = default;

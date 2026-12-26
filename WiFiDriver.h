@@ -42,13 +42,20 @@ class WiFiDriver {
   // Returns the current connection state without blocking.
   WiFiOutput read();
 
+  // Non-blocking connection maintenance. Call this from loop() after begin().
+  // A disconnected station is retried every 10 seconds until it connects.
+  void maintain();
+
   // Leaves the network. The driver stays initialized; reconnect by
-  // calling begin() again.
+  // calling begin() again. Automatic maintenance is stopped until begin()
+  // is called again.
   void disconnect();
 
  private:
   WiFiConfig config_;
   bool initialized_ = false;
+  bool retryEnabled_ = false;
+  unsigned long lastAttemptMs_ = 0;
 };
 
 #endif
