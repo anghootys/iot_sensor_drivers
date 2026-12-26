@@ -1,13 +1,13 @@
-# ESP32 Arduino sensor and relay drivers
+# ESP32 Arduino sensor, actuator and network drivers
 
-Five independent drivers share the same pattern: configure with `begin(config)` in `setup()`, then call `read()` in `loop()`. Each driver has its own configuration and output structs. The relay additionally has `on()`, `off()`, and `set(bool)`, each returning a `RelayOutput`. See [`examples/BasicUsage/BasicUsage.ino`](examples/BasicUsage/BasicUsage.ino) for a complete sketch.
+Eight independent drivers share the same pattern: configure with `begin(config)` in `setup()`, then work with the driver from `loop()`. Sensor and display drivers expose `read()`; the relay additionally has `on()`, `off()`, and `set(bool)`; the platform driver is pumped with `loop()`. Every `begin()` and every operation returns a `DriverStatus`, and every driver accepts a `debug` flag for labeled Serial diagnostics. See [`examples/BasicUsage/BasicUsage.ino`](examples/BasicUsage/BasicUsage.ino) for all sensor, relay and display drivers in one sketch, and [`examples/PlatformUsage/PlatformUsage.ino`](examples/PlatformUsage/PlatformUsage.ino) for the network flow with MQTT subscriptions.
 
 ## Installation
 
 1. Install the ESP32 board package in Arduino IDE and select your ESP32 board.
-2. Install **DHT sensor library by Adafruit** (and its **Adafruit Unified Sensor** dependency) and **MFRC522 by GithubCommunity** using Library Manager. SPI is provided by the ESP32 Arduino core.
-3. Copy the five driver `.h`/`.cpp` pairs and `DriverCommon.h` into your sketch folder, alongside the `.ino` file. For the example, copy those files into `examples/BasicUsage/`, then open `BasicUsage.ino`. Alternatively, add the source files to your existing build system.
-4. Adjust the pins, calibration values, and relay polarity for your hardware. Start the Serial Monitor at 115200 baud if using the example.
+2. Install **DHT sensor library by Adafruit** (and its **Adafruit Unified Sensor** dependency), **MFRC522 by GithubCommunity**, and **PubSubClient by Nick O'Leary** using Library Manager. The LCD, WiFi, and HTTP parts of the platform driver only need the ESP32 core (`Wire`, `WiFi`, `HTTPClient` are included with the board package).
+3. Copy `DriverCommon.h` plus the `.h`/`.cpp` pairs of the drivers you use into your sketch folder, alongside the `.ino` file. For an example, copy those files into the example's folder, then open its `.ino`. Alternatively, add the source files to your existing build system.
+4. Adjust the pins, calibration values, and polarity settings for your hardware. Start the Serial Monitor at 115200 baud if using an example.
 
 The example pin assignments target a **classic ESP32**, not every ESP32 variant. Check your board's pinout before wiring.
 
@@ -22,10 +22,34 @@ Individual Wokwi examples are in [`examples/wokwi/`](examples/wokwi/README.md).
 | `LdrDriver` | `LdrConfig` | `LdrOutput` | Analog light reading and day/night classification |
 | `RfidDriver` | `RfidConfig` | `RfidOutput` | MFRC522 card UID |
 | `RelayDriver` | `RelayConfig` | `RelayOutput` | Command and inspect a relay's commanded state |
+| `LcdDriver` | `LcdConfig` | `LcdOutput` | 16x2 (or 20x4) character LCD over a PCF8574 I2C backpack |
+| `WiFiDriver` | `WiFiConfig` | `WiFiOutput` | Station-mode WiFi: connect, inspect, disconnect |
+| `PlatformDriver` | `HTTPConfig` + `MQTTConfig` | `DriverStatus` per operation | HTTPS/MQTT telemetry and topic subscriptions |
 
-All `begin()` methods return `DriverStatus`. Output structs have a `status` field: check for `DriverStatus::Ok` before using other fields. `NotInitialized` means setup did not succeed, `InvalidConfig` means a basic configuration check failed, and `ReadError` means a device read or initialization failed. RFID returns `NoData` when there is no new card. `driverStatusToString()` provides readable status text. GPIO validity and hardware wiring are not fully checked by the drivers.
+All `begin()` methods return `DriverStatus`. Output structs have a `status` field: check for `DriverStatus::Ok` before using other fields. `NotInitialized` means setup did not succeed or the feature is not configured, `InvalidConfig` means a basic configuration check failed, `NoData` means the device has nothing new (RFID without a card), `ReadError` means a device or network read/connection failed, and `WriteError` means a write to a device was rejected. `driverStatusToString()` provides readable status text. GPIO validity and hardware wiring are not fully checked by the drivers.
 
-Set a config's `debug` to `true` for labeled Serial diagnostics; initialize `Serial` first. Debugging is off by default. Analog sensors and relay output print on each operation when debugging is enabled, so frequent polling can produce a lot of output. No sensor data is valid until its output status is `Ok`.
+Set a config's `debug` to `true` for labeled Serial diagnostics (each driver prints under its own tag, such as `[LCD]` or `[MQTT]`); initialize `Serial` first. Debugging is off by default. Analog sensors, the relay, and platform operations print on each operation when debugging is enabled, so frequent polling can produce a lot of output. No sensor data is valid until its output status is `Ok`.
+
+## WiFi and platform drivers
+
+`WiFiDriver` puts the radio in station mode and blocks in `begin()` until the network is joined or `connectionTimeoutMs` expires; a timeout returns `ReadError` and the sketch can call `begin()` again. `read()` is a non-blocking snapshot of the connection (state, RSSI, local IP). `disconnect()` leaves the driver initialized, so `begin()` reconnects.
+
+`PlatformDriver` covers both transports in one driver. `begin(httpConfig, mqttConfig)` validates both up front: a transport with an empty address (`serverAddress` / `brokerAddress`) is disabled, and its methods then report `NotInitialized`, so sketches can use MQTT only, HTTP only, or both.
+
+- **Telemetry:** `sendMqttTelemetry(json)` publishes to the standard `v1/devices/me/telemetry` topic (ThingsBoard-style, with the device token as the MQTT username); `sendHttpTelemetry(json)` POSTs to the configured HTTPS endpoint. Both accept any JSON payload.
+- **Subscriptions:** call once after connecting and the driver remembers them - it re-subscribes automatically after every reconnect, so a drop does not silently silence the sketch:
+
+  ```cpp
+  platform.setMqttCallback(handleMessage);     // receive messages here
+  platform.connectMqtt();                      // safe to call repeatedly
+  platform.subscribeMqttAttributes();          // v1/devices/me/attributes
+  platform.subscribeMqttRpc();                 // v1/devices/me/rpc/request/+
+  platform.subscribeMqtt("home/room/light");   // any custom topic
+  ```
+
+- **RPC:** each request arrives on the callback with topic `v1/devices/me/rpc/request/<id>`; get the id with `PlatformDriver::rpcRequestIdFromTopic(topic)` and answer with `sendMqttRpcResponse(id, json)`. Up to eight subscriptions are tracked; `unsubscribeMqtt(topic)` removes one.
+- **TLS and plain TCP:** both transports default to TLS with a PEM root CA certificate; set `useTls = false` (port 1883 / 80) to talk to a plain local broker or server.
+- **Loop:** call `platform.loop()` from the sketch's `loop()` so incoming messages reach the callback, and call `connectMqtt()` whenever `isMqttConnected()` reports false - it reconnects and restores subscriptions in one step.
 
 ## Wiring and calibration
 
@@ -36,3 +60,6 @@ Set a config's `debug` to `true` for labeled Serial diagnostics; initialize `Ser
 - **ADC:** The defaults assume the usual 12-bit ESP32 Arduino ADC range of 0–4095. The drivers do not change ADC resolution or attenuation, which are global/board-dependent settings. Configure these in your sketch if necessary and calibrate using the resulting readings. On classic ESP32, ADC1 pins (such as GPIO 34 and 35) are preferable when Wi-Fi is used because ADC2 can conflict with Wi-Fi.
 - **RFID:** This driver assumes an **MFRC522** reader and reads UIDs only. Wire SS/SDA, SCK, MISO, MOSI and RST according to `RfidConfig`. By default the driver initializes the global SPI bus; set `initializeSpi = false` if your application already initialized it. A successful scan halts the card, so remove and present it again for another scan. UID-based identification alone is not secure authentication.
 - **Relay:** Set `activeHigh` to match the relay module; many modules are active-low. `initialOn` defaults to false. The driver sets the GPIO latch before making the pin an output to reduce glitches, but cannot guarantee the relay remains off during reset or boot; use suitable hardware safeguards. The returned `isOn` is the last commanded state, not contact feedback. Use a properly rated driver/module, suitable power supply and isolation; never connect a bare relay coil directly to an ESP32 pin. Mains wiring requires appropriate electrical expertise and safety precautions.
+- **LCD:** The driver targets an HD44780 character LCD behind a **PCF8574 I2C backpack**, the wiring of the common "LCD1602 I2C" module. `i2cAddress` is 0x27 on PCF8574 boards and 0x3F on PCF8574A boards; `sdaPin`/`sclPin` default to the board's I2C pins (21/22 on classic ESP32). Set `initializeWire = false` if the sketch already ran `Wire.begin()`. If text never appears while `begin()` reports OK, turn the backpack's contrast potentiometer. `print()` soft-wraps onto the next row, newlines move down a row, and writing stops at the last cell of the display - content that does not fit is reported as `WriteError`, as is a display that stops acknowledging the bus. `createChar()` redefines the eight CGRAM glyphs and puts the cursor back afterwards.
+- **WiFi:** `begin()` blocks for up to `connectionTimeoutMs`; long timeouts stall `setup()`. Auto-reconnect is enabled, so brief router drops recover without sketch action, and `read()` shows the current state at any time.
+- **Platform/MQTT:** The device token is sent as the MQTT username and the PubSubClient buffer is 1024 bytes, enough for most telemetry payloads. With `useTls = true` the root CA PEM string is required and the usual ports are 8883 (MQTT) and 443 (HTTP); with `useTls = false` use 1883 and 80, and expect no encryption. Subscriptions are tracked per driver (up to eight topics) and restored after every successful `connectMqtt()`.
