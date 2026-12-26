@@ -3,7 +3,7 @@
 DriverStatus RelayDriver::begin(const RelayConfig& config) {
   initialized_ = false;
   config_ = config;
-  if (config.pin < 0) {
+  if (config.pin < 0 || config.pin > 255) {
     if (config.debug) Serial.println("[Relay] Invalid GPIO pin");
     return DriverStatus::InvalidConfig;
   }

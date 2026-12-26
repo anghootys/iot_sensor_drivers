@@ -1,3 +1,6 @@
+// Relay actuator driver for a GPIO driving a relay module. set(), on()
+// and off() command the coil; read() reports the last commanded state,
+// which is not physical contact feedback.
 #ifndef RELAY_DRIVER_H
 #define RELAY_DRIVER_H
 

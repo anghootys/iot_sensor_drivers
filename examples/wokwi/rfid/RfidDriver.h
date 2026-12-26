@@ -1,3 +1,7 @@
+// Card UID reader for MFRC522 modules on SPI. read() reports each newly
+// presented card once and then halts it, so a card must be removed before
+// it is detected again. Only UIDs are read - UID matching identifies a
+// card but is not secure authentication.
 #ifndef RFID_DRIVER_H
 #define RFID_DRIVER_H
 

@@ -38,7 +38,8 @@ Dht11Output Dht11Driver::read() {
   hasAttempt_ = true;
   lastAttemptMs_ = now;
 
-  // The library uses one transaction for both values and caches it internally.
+  // One library transaction produces both values, so a failure of either
+  // invalidates both.
   const float humidity = sensor_->readHumidity();
   const float temperature = sensor_->readTemperature();
   lastOutput_ = Dht11Output{};

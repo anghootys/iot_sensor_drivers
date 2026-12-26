@@ -3,7 +3,7 @@
 DriverStatus LdrDriver::begin(const LdrConfig& config) {
   initialized_ = false;
   config_ = config;
-  if (config.pin < 0 || config.brightnessThreshold < 0) {
+  if (config.pin < 0 || config.pin > 255 || config.brightnessThreshold < 0) {
     if (config.debug) Serial.println("[LDR] Invalid configuration");
     return DriverStatus::InvalidConfig;
   }
