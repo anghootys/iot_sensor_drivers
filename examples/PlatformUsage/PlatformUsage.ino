@@ -1,22 +1,21 @@
-// End-to-end platform example: join WiFi, publish telemetry over MQTT
-// (plain HTTP as an alternative), and listen on subscribed channels:
-// shared attribute updates, server-side RPC requests, and any custom
-// topic this device cares about.
+// End-to-end ThingsBoard example: join WiFi, connect to the ThingsBoard
+// MQTT endpoint, publish generated JSON telemetry, and receive attribute
+// updates and server-side RPC requests. Set USE_MQTT to false to use the
+// ThingsBoard HTTP device API instead.
 //
-// Copy WiFiDriver.h/.cpp, PlatformDriver.h/.cpp and DriverCommon.h into
-// this sketch folder, then open PlatformUsage.ino.
+// Copy WiFiDriver.h/.cpp, PlatformDriver.h/.cpp, JsonPayload.h/.cpp and
+// DriverCommon.h into this sketch folder, then open PlatformUsage.ino.
 
 #include "WiFiDriver.h"
 #include "PlatformDriver.h"
+#include "JsonPayload.h"
 
 WiFiDriver wifi;
 PlatformDriver platform;
 
-// Any extra topic the sketch wants to listen on; the driver restores
-// subscriptions automatically after every reconnect.
-const char* CUSTOM_CHANNEL = "home/room/light";
+const bool USE_MQTT = true;  // Set false to send telemetry over HTTP.
 
-// Called for every message that arrives on a subscribed topic.
+// Called for every message that arrives on a subscribed ThingsBoard topic.
 void handleMqttMessage(const char* topic, const byte* payload,
                        unsigned int length) {
   // PubSubClient does not terminate the payload, so copy it first.
@@ -27,26 +26,24 @@ void handleMqttMessage(const char* topic, const byte* payload,
   message[copied] = '\0';
   Serial.printf("[App] %s -> %s\n", topic, message);
 
-  // Server-side RPC requests arrive on "v1/devices/me/rpc/request/<id>".
-  // Answer each one on the matching response topic.
+  // Server-side RPC requests arrive on v1/devices/me/rpc/request/<id>.
+  // Build the response with JsonPayload instead of writing JSON by hand.
   const unsigned int requestId = PlatformDriver::rpcRequestIdFromTopic(topic);
   if (requestId != 0) {
+    JsonPayload response;
     if (strcmp(message, "ping") == 0) {
-      platform.sendMqttRpcResponse(requestId, "{\"result\":\"pong\"}");
+      response.addString("result", "pong");
     } else {
-      platform.sendMqttRpcResponse(requestId,
-                                   "{\"error\":\"unknown method\"}");
+      response.addString("error", "unknown method");
     }
+    platform.sendMqttRpcResponse(requestId, response);
     return;
   }
 
-  // Shared attribute updates arrive on "v1/devices/me/attributes";
-  // custom channels such as CUSTOM_CHANNEL land here too.
-  if (strcmp(topic, CUSTOM_CHANNEL) == 0) {
-    if (strcmp(message, "on") == 0 || strcmp(message, "off") == 0) {
-      Serial.printf("[App] Light command: %s\n", message);
-      // Drive a RelayDriver here, for example.
-    }
+  // Shared attribute updates arrive on v1/devices/me/attributes. The
+  // payload is JSON; parse it here if the sketch needs individual fields.
+  if (strcmp(topic, "v1/devices/me/attributes") == 0) {
+    Serial.printf("[App] Shared attributes: %s\n", message);
   }
 }
 
@@ -60,70 +57,61 @@ void setup() {
   wifiConfig.debug = true;
   const DriverStatus wifiStatus = wifi.begin(wifiConfig);
   Serial.printf("WiFi: %s\n", driverStatusToString(wifiStatus));
-  if (wifiStatus != DriverStatus::Ok) {
-    return; // Without a network the platform cannot run.
-  }
+  if (wifiStatus != DriverStatus::Ok) return;
 
-  // For production TLS: set useTls = true, port = 8883, and put the
-  // server's root CA PEM string in rootCACertificate.
-  MQTTConfig mqttConfig;
-  mqttConfig.brokerAddress = "broker.example.com";
-  mqttConfig.port = 1883;
-  mqttConfig.deviceToken = "YOUR_DEVICE_TOKEN";
-  mqttConfig.clientID = ""; // Empty: falls back to the device token.
-  mqttConfig.keepAliveSeconds = 60;
-  mqttConfig.rootCACertificate = nullptr;
-  mqttConfig.useTls = false; // Plain TCP, e.g. a local broker.
-  mqttConfig.debug = true;
+  PlatformConfig platformConfig;
+  platformConfig.serverAddress = "thingsboard.cloud";  // Or your own TB host.
+  platformConfig.username = "YOUR_MQTT_USERNAME";
+  platformConfig.password = "YOUR_MQTT_PASSWORD";
+  // ThingsBoard's HTTP device API requires the device access token in the
+  // URL. It does not authenticate with MQTT Basic username/password.
+  platformConfig.accessToken = "YOUR_DEVICE_ACCESS_TOKEN";
+  platformConfig.clientID = "esp32-platform-example";
+  platformConfig.useTls = false;  // Development; use TLS and a CA in production.
+  platformConfig.httpPort = 80;
+  platformConfig.mqttPort = 1883;
+  platformConfig.debug = true;
 
-  // HTTP telemetry is optional; an empty serverAddress disables it and
-  // the sketch uses MQTT only.
-  HTTPConfig httpConfig;
-  httpConfig.serverAddress = "";
-  httpConfig.port = 443;
-  httpConfig.deviceToken = "YOUR_DEVICE_TOKEN";
-  httpConfig.rootCACertificate = nullptr;
-  httpConfig.timeoutMs = 10000;
-  httpConfig.useTls = true;
-  httpConfig.debug = true;
-
-  const DriverStatus platformStatus = platform.begin(httpConfig, mqttConfig);
+  const DriverStatus platformStatus = platform.begin(platformConfig);
   Serial.printf("Platform: %s\n", driverStatusToString(platformStatus));
-  if (platformStatus != DriverStatus::Ok) {
-    return;
+  if (platformStatus != DriverStatus::Ok) return;
+
+  if (USE_MQTT) {
+    platform.setMqttCallback(handleMqttMessage);
+    if (platform.connectMqtt() == DriverStatus::Ok) {
+      // These subscriptions are restored automatically after reconnects.
+      platform.subscribeMqttAttributes();
+      platform.subscribeMqttRpc();
+    }
   }
-
-  platform.setMqttCallback(handleMqttMessage);
-  platform.connectMqtt();
-
-  // Subscribe once in setup(); the driver restores these after every
-  // reconnect, so no sketch-side bookkeeping is needed.
-  platform.subscribeMqttAttributes(); // Shared attribute updates.
-  platform.subscribeMqttRpc();        // Server-side RPC requests.
-  platform.subscribeMqtt(CUSTOM_CHANNEL);
 }
 
 void loop() {
-  // Pumps the MQTT client so subscribed messages reach the callback.
-  platform.loop();
+  platform.loop();  // Delivers MQTT messages when MQTT is enabled.
 
   static unsigned long lastTelemetryMs = 0;
-  if (millis() - lastTelemetryMs >= 10000UL) {
-    lastTelemetryMs = millis();
+  if (millis() - lastTelemetryMs < 10000UL) return;
+  lastTelemetryMs = millis();
 
-    // connectMqtt() is cheap while connected and restores subscriptions
-    // whenever it has to reconnect.
+  // The builder creates {"uptimeMs":...,"online":true}; the same object
+  // can be sent through either transport without writing JSON manually.
+  JsonPayload telemetry;
+  telemetry.add("uptimeMs", static_cast<unsigned long>(millis()));
+  telemetry.addBoolean("online", true);
+
+  if (USE_MQTT) {
     if (!platform.isMqttConnected()) {
       platform.connectMqtt();
       return;
     }
+    platform.sendMqttTelemetry(telemetry);
+  } else {
+    platform.sendHttpTelemetry(telemetry);
 
-    char json[96];
-    snprintf(json, sizeof(json), "{\"uptimeMs\":%lu}",
-             static_cast<unsigned long>(millis()));
-    platform.sendMqttTelemetry(json);
-
-    // If HTTP telemetry is configured, mirror the payload there:
-    // platform.sendHttpTelemetry(json);
+    // HTTP receive example (call periodically, not on every loop):
+    // HttpOutput updates = platform.receiveHttpAttributeUpdates(20000);
+    // if (updates.status == DriverStatus::Ok) {
+    //   Serial.println(updates.body.c_str());
+    // }
   }
 }
