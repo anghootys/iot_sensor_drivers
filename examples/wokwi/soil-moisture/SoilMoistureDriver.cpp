@@ -21,6 +21,8 @@ SoilMoistureOutput SoilMoistureDriver::read() {
   SoilMoistureOutput output;
   if (!initialized_) return output;
   output.rawValue = analogRead(config_.pin);
+  // Map the raw value linearly between the configured dry and wet points;
+  // either direction works because the two endpoints are user calibrated.
   float percent = 100.0f * (static_cast<float>(output.rawValue) - config_.dryRaw) /
                   (static_cast<float>(config_.wetRaw) - config_.dryRaw);
   if (percent < 0.0f) percent = 0.0f;

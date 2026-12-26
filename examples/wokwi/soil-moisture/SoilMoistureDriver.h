@@ -1,3 +1,7 @@
+// Soil moisture driver for a YL-69 style resistive probe connected to an
+// ADC input. The percentage is a linear estimate between the configured
+// dry and wet raw readings - a calibration aid, not an absolute measure
+// of soil water content.
 #ifndef SOIL_MOISTURE_DRIVER_H
 #define SOIL_MOISTURE_DRIVER_H
 

@@ -1,3 +1,9 @@
+// Temperature and relative-humidity driver for the DHT11 sensor, built on
+// the Adafruit DHT library. A simulated DHT22 can be read by switching the
+// protocol in the config.
+//
+// The sensor cannot be sampled faster than every two seconds, so read()
+// caches the last result - including failed attempts - between tries.
 #ifndef DHT11_DRIVER_H
 #define DHT11_DRIVER_H
 

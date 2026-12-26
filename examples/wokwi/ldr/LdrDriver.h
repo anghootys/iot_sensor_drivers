@@ -1,3 +1,6 @@
+// Light sensor driver for an LDR in a voltage divider, or an analog light
+// module, on an ADC input. read() reports the raw ADC value and a day or
+// night classification against a configured raw threshold.
 #ifndef LDR_DRIVER_H
 #define LDR_DRIVER_H
 
