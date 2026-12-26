@@ -85,7 +85,7 @@ class PlatformDriver {
   // Connects to the broker and returns Ok when connected. Safe to call
   // repeatedly: it returns Ok immediately if the connection is already up.
   DriverStatus connectMqtt();
-  bool isMqttConnected() const;
+  bool isMqttConnected();
   // Closes the MQTT connection.
   void disconnectMqtt();
 

@@ -164,7 +164,7 @@ DriverStatus PlatformDriver::connectMqtt() {
   return DriverStatus::Ok;
 }
 
-bool PlatformDriver::isMqttConnected() const { return mqttClient_.connected(); }
+bool PlatformDriver::isMqttConnected() { return mqttClient_.connected(); }
 
 void PlatformDriver::disconnectMqtt() {
   if (mqttConfig_.debug && mqttClient_.connected()) {
