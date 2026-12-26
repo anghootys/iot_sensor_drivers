@@ -54,6 +54,10 @@ using MqttMessageCallback =
 // configurations, then drive the driver from the sketch's loop() with
 // connectMqtt() (safe to call repeatedly) and loop().
 //
+// Subscriptions survive reconnects: every topic accepted by
+// subscribeMqtt() is remembered and restored automatically the next time
+// connectMqtt() succeeds, so a sketch can subscribe once in setup().
+//
 // Status mapping for the MQTT methods: connect/WiFi failures report
 // ReadError, while a publish or subscribe that the broker rejects reports
 // WriteError.
@@ -95,8 +99,13 @@ class PlatformDriver {
   // -------------------- MQTT subscriptions --------------------
 
   // Receives messages published to a topic through the callback set with
-  // setMqttCallback(). Call after connectMqtt() has succeeded.
+  // setMqttCallback(). The topic is remembered and restored automatically
+  // after a reconnect; the driver tracks up to kMaxSubscriptions topics.
+  // Call after connectMqtt() has succeeded.
   DriverStatus subscribeMqtt(const char* topic);
+  // Stops receiving messages on a topic and forgets it, so it is not
+  // restored after a reconnect.
+  DriverStatus unsubscribeMqtt(const char* topic);
   // Registers the function that receives incoming MQTT messages.
   void setMqttCallback(MqttMessageCallback callback);
 
@@ -105,10 +114,17 @@ class PlatformDriver {
   // Subscribes to shared attribute updates (v1/devices/me/attributes).
   DriverStatus subscribeMqttAttributes();
   // Subscribes to server-side RPC requests (v1/devices/me/rpc/request/+).
+  // Each incoming request is answered with sendMqttRpcResponse(), using
+  // the id returned by rpcRequestIdFromTopic() for its topic.
   DriverStatus subscribeMqttRpc();
   // Replies to an RPC request on the matching response topic.
   DriverStatus sendMqttRpcResponse(unsigned int requestId,
                                    const String& jsonPayload);
+  // Extracts the request id from a "v1/devices/me/rpc/request/<id>" topic
+  // as delivered to the callback, so the sketch can answer with
+  // sendMqttRpcResponse(). Returns 0 when the topic does not match or
+  // carries no numeric id.
+  static unsigned int rpcRequestIdFromTopic(const char* topic);
 
   // -------------------- Main loop --------------------
 
@@ -136,6 +152,17 @@ class PlatformDriver {
   HTTPClient httpClient_;
   PubSubClient mqttClient_;
   MqttMessageCallback mqttCallback_ = nullptr;
+
+  // -------------------- MQTT subscriptions --------------------
+
+  // Subscribed topics are kept here so a reconnect can restore them.
+  // Strings are used because the sketch may pass a temporary buffer.
+  static constexpr uint8_t kMaxSubscriptions = 8;
+  String subscriptions_[kMaxSubscriptions];
+
+  bool storeSubscription_(const char* topic);
+  bool removeSubscription_(const char* topic);
+  bool restoreSubscriptions_();
 
   // Forwards an incoming MQTT message to the sketch's callback.
   void handleMqttMessage_(char* topic, byte* payload, unsigned int length);
