@@ -346,11 +346,13 @@ DriverStatus PlatformDriver::connectMqtt() {
   mqttClient_.setKeepAlive(static_cast<uint16_t>(mqttConfig_.keepAliveSeconds));
 
   // MQTT Basic uses username/password. Access-token devices use the token
-  // as the username and may leave the password empty.
+  // as the username and omit the password argument when it is empty.
   const char* username = hasText(mqttConfig_.username)
                              ? mqttConfig_.username
                              : mqttConfig_.deviceToken;
-  const char* password = mqttConfig_.password ? mqttConfig_.password : "";
+  const char* password = hasText(mqttConfig_.password)
+                             ? mqttConfig_.password
+                             : nullptr;
   const char* clientId = hasText(mqttConfig_.clientID)
                              ? mqttConfig_.clientID
                              : username;

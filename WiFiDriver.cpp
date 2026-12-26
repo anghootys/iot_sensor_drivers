@@ -2,7 +2,9 @@
 
 DriverStatus WiFiDriver::begin(const WiFiConfig& config) {
   initialized_ = false;
+  retryEnabled_ = false;
   config_ = config;
+  lastAttemptMs_ = millis();
 
   if (config_.ssid == nullptr || config_.ssid[0] == '\0' ||
       config_.connectionTimeoutMs == 0) {
@@ -11,7 +13,9 @@ DriverStatus WiFiDriver::begin(const WiFiConfig& config) {
   }
 
   // Station mode and auto-reconnect let the core recover after a router
-  // drops us, without the sketch having to poll for it.
+  // drops us. maintain() also retries explicitly if the initial attempt
+  // timed out or the connection later drops.
+  retryEnabled_ = true;
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(config_.ssid, config_.password ? config_.password : "");
@@ -40,8 +44,29 @@ DriverStatus WiFiDriver::begin(const WiFiConfig& config) {
   return DriverStatus::Ok;
 }
 
+void WiFiDriver::maintain() {
+  if (!retryEnabled_) return;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    // The core may complete a connection after begin() timed out. Remember
+    // that recovery so read() continues to return a valid snapshot.
+    initialized_ = true;
+    return;
+  }
+
+  const unsigned long nowMs = millis();
+  if (nowMs - lastAttemptMs_ < 10000UL) return;
+
+  lastAttemptMs_ = nowMs;
+  if (config_.debug) Serial.println("[WiFi] Reconnecting");
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(config_.ssid, config_.password ? config_.password : "");
+}
+
 WiFiOutput WiFiDriver::read() {
   WiFiOutput output;
+  if (retryEnabled_ && WiFi.status() == WL_CONNECTED) initialized_ = true;
   if (!initialized_) return output;
 
   output.status = DriverStatus::Ok;
@@ -63,6 +88,7 @@ WiFiOutput WiFiDriver::read() {
 }
 
 void WiFiDriver::disconnect() {
+  retryEnabled_ = false;
   if (!initialized_) return;
   WiFi.disconnect(false, false);
   if (config_.debug) Serial.println("[WiFi] Disconnected");
