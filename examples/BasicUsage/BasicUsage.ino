@@ -3,12 +3,14 @@
 #include "LdrDriver.h"
 #include "RfidDriver.h"
 #include "RelayDriver.h"
+#include "LcdDriver.h"
 
 Dht11Driver dht;
 SoilMoistureDriver soil;
 LdrDriver ldr;
 RfidDriver rfid;
 RelayDriver relay;
+LcdDriver lcd;
 
 void reportSetup(const char* name, DriverStatus status) {
   Serial.printf("%s setup: %s\n", name, driverStatusToString(status));
@@ -48,6 +50,15 @@ void setup() {
   relayConfig.initialOn = false;
   relayConfig.debug = true;
   reportSetup("Relay", relay.begin(relayConfig));
+
+  LcdConfig lcdConfig; // Defaults: PCF8574 backpack at 0x27, 16x2, SDA 21, SCL 22.
+  lcdConfig.debug = true;
+  reportSetup("LCD", lcd.begin(lcdConfig));
+  if (lcd.read().status == DriverStatus::Ok) {
+    lcd.print("IoT drivers");
+    lcd.setCursor(0, 1);
+    lcd.print("waiting...");
+  }
 }
 
 void loop() {
@@ -86,5 +97,19 @@ void loop() {
       Serial.printf("Relay commanded state: %s\n", relayState.isOn ? "on" : "off");
     }
     // Choose your own control logic before using relay.on(), relay.off(), or relay.set(true).
+
+    // Mirror the climate reading on the display's second row; the first
+    // line keeps its welcome text.
+    if (lcd.read().status == DriverStatus::Ok) {
+      lcd.setCursor(0, 1);
+      if (climate.status == DriverStatus::Ok) {
+        lcd.print(climate.temperatureC, 1);
+        lcd.print("C ");
+        lcd.print(climate.humidityPercent, 0);
+        lcd.print("%      "); // Pad over any longer value printed earlier.
+      } else {
+        lcd.print("no sensor yet ");
+      }
+    }
   }
 }

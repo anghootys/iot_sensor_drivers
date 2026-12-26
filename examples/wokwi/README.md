@@ -26,6 +26,7 @@ If you open the repository root instead of an example folder, run **Wokwi: Selec
 | `ldr` | `LdrDriver.h`, `LdrDriver.cpp` | Click the light sensor and move the light-level slider between dark and bright. |
 | `rfid` | `RfidDriver.h`, `RfidDriver.cpp` | Click the reader, choose a card and press Tap; its UID appears in Serial. |
 | `relay` | `RelayDriver.h`, `RelayDriver.cpp` | Watch the relay and Serial output alternate every two seconds. |
+| `lcd16x2` | `LcdDriver.h`, `LcdDriver.cpp` | Watch the uptime counter grow on the display and the heart glyph appear at startup. |
 
 The examples enable driver debug output as well as printing their own readings. Set `config.debug = false` if you prefer less output.
 
@@ -36,5 +37,6 @@ The examples enable driver debug output as well as printing their own readings. 
 - **LDR:** Wokwi's module produces lower analog values in brighter light, so `brighterWhenHigher` is `false`. The threshold is an example ADC value, not a calibrated lux measurement.
 - **RFID:** This example uses the MFRC522 model. Use Tap or toggle Hold off before presenting the same card again. UIDs are identifiers, not secure authentication.
 - **Relay:** The diagram uses the default simulated relay module, and the sketch treats LOW as on. No external load is attached. The output struct reports the command, not measured contact state. Wokwi's relay documentation has conflicting polarity descriptions; if your simulator version shows the opposite physical state, change `activeHigh` and verify the module's NO/NC behavior. For a real relay module, verify its input polarity and electrical requirements independently; see the root README for safety notes.
+- **LCD:** The diagram uses Wokwi's LCD1602 model in I2C mode, which listens at address 0x27 like the common PCF8574 backpacks. If the display stays blank while setup reports OK, adjust the contrast potentiometer on the backpack. A real backpack's voltage depends on the module; check it before wiring it to an ESP32.
 
 Simulation does not replace testing on actual hardware, including verifying voltages, wiring, pin availability, sensor calibration and relay behavior.
