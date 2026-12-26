@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "author": "Sensor drivers example",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-relay-module", "id": "relay", "top": 0, "left": 240, "attrs": { "transistor": "npn" } }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "esp:3V3", "relay:VCC", "red", [] ],
+    [ "esp:GND.1", "relay:GND", "black", [] ],
+    [ "esp:26", "relay:IN", "green", [] ]
+  ],
+  "dependencies": {}
+}
