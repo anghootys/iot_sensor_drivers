@@ -51,7 +51,13 @@ void setup() {
   relayConfig.debug = true;
   reportSetup("Relay", relay.begin(relayConfig));
 
-  LcdConfig lcdConfig; // Defaults: PCF8574 backpack at 0x27, 16x2, SDA 21, SCL 22.
+  LcdConfig lcdConfig; // 16-pin parallel wiring, 4-bit mode: RS 25, E 26, D4-D7 27/14/32/33, RW to GND.
+  lcdConfig.rsPin = 25;
+  lcdConfig.enablePin = 26;
+  lcdConfig.d4Pin = 27;
+  lcdConfig.d5Pin = 14;
+  lcdConfig.d6Pin = 32;
+  lcdConfig.d7Pin = 33;
   lcdConfig.debug = true;
   reportSetup("LCD", lcd.begin(lcdConfig));
   if (lcd.read().status == DriverStatus::Ok) {

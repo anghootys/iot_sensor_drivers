@@ -1,2 +1,2 @@
-# No external libraries are required; the driver talks to the PCF8574
-# backpack over Wire itself.
+# The standard LiquidCrystal library drives the 16-pin LCD.
+LiquidCrystal

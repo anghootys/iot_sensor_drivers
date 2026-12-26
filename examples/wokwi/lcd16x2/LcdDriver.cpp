@@ -1,95 +1,95 @@
 #include "LcdDriver.h"
 
-#include <Wire.h>
+#include <new>
 
 namespace {
 
-// Standard PCF8574 backpack wiring: P0-P2 drive the HD44780 control lines
-// and P4-P7 drive the 4-bit data bus. P3 switches the backlight LED.
-constexpr uint8_t kPinRS = 0x01;
-constexpr uint8_t kPinRW = 0x02;  // Held low; the driver only writes.
-constexpr uint8_t kPinEN = 0x04;
-constexpr uint8_t kPinBacklight = 0x08;
+// Every GPIO the sketch names must be a real pin; the optional lines
+// (rwPin, backlightPin) may additionally be left at -1.
+bool validGpio(int pin) {
+  return pin >= 0 && pin <= 255;
+}
 
-// HD44780 command bytes.
-constexpr uint8_t kCommandClear = 0x01;
-constexpr uint8_t kCommandHome = 0x02;
-constexpr uint8_t kCommandEntryMode = 0x06;  // Increment, no display shift.
-constexpr uint8_t kCommandDisplayControl = 0x08;
-constexpr uint8_t kCommandDdramAddress = 0x80;
-constexpr uint8_t kCommandCgramAddress = 0x40;
-
-// The display control byte turns these bits on top of kCommandDisplayControl.
-constexpr uint8_t kBitDisplayOn = 0x04;
-constexpr uint8_t kBitCursorOn = 0x02;
-constexpr uint8_t kBitBlinkOn = 0x01;
+bool validOptionalGpio(int pin) {
+  return pin == -1 || validGpio(pin);
+}
 
 }  // namespace
 
 // -------------------- Setup --------------------
 
 DriverStatus LcdDriver::begin(const LcdConfig& config) {
+  delete lcd_;
+  lcd_ = nullptr;
   initialized_ = false;
   config_ = config;
 
-  if (config_.columns == 0 || config_.columns > 40 ||
-      (config_.rows != 1 && config_.rows != 2 && config_.rows != 4) ||
-      config_.i2cAddress == 0) {
+  if (!validGpio(config_.rsPin) || !validGpio(config_.enablePin) ||
+      !validGpio(config_.d4Pin) || !validGpio(config_.d5Pin) ||
+      !validGpio(config_.d6Pin) || !validGpio(config_.d7Pin) ||
+      !validOptionalGpio(config_.rwPin) ||
+      !validOptionalGpio(config_.backlightPin) ||
+      config_.columns == 0 || config_.columns > 40 ||
+      (config_.rows != 1 && config_.rows != 2 && config_.rows != 4)) {
     if (config_.debug) Serial.println("[LCD] Invalid configuration");
     return DriverStatus::InvalidConfig;
   }
 
-  if (config_.initializeWire) {
-    Wire.begin(config_.sdaPin, config_.sclPin);
+  // The library's constructors take pin numbers directly, so pick the
+  // variant that matches the wiring and allocate it like Dht11Driver
+  // allocates its sensor object.
+  if (config_.rwPin >= 0) {
+    lcd_ = new (std::nothrow) LiquidCrystal(
+        static_cast<uint8_t>(config_.rsPin),
+        static_cast<uint8_t>(config_.rwPin),
+        static_cast<uint8_t>(config_.enablePin),
+        static_cast<uint8_t>(config_.d4Pin),
+        static_cast<uint8_t>(config_.d5Pin),
+        static_cast<uint8_t>(config_.d6Pin),
+        static_cast<uint8_t>(config_.d7Pin));
+  } else {
+    lcd_ = new (std::nothrow) LiquidCrystal(
+        static_cast<uint8_t>(config_.rsPin),
+        static_cast<uint8_t>(config_.enablePin),
+        static_cast<uint8_t>(config_.d4Pin),
+        static_cast<uint8_t>(config_.d5Pin),
+        static_cast<uint8_t>(config_.d6Pin),
+        static_cast<uint8_t>(config_.d7Pin));
   }
-
-  backlightOn_ = config_.backlight;
-  displayOn_ = true;
-  cursorVisible_ = false;
-  cursorBlink_ = false;
-  cursorColumn_ = 0;
-  cursorRow_ = 0;
-
-  // Probe the backpack before touching the display controller, so an
-  // unwired module or a wrong address reports a clean failure.
-  if (!transmit_(backlightOn_ ? kPinBacklight : 0)) {
-    if (config_.debug) {
-      Serial.printf("[LCD] No device responded at address 0x%02X; check\n"
-                    "      wiring and the backpack address\n",
-                    static_cast<unsigned int>(config_.i2cAddress));
-    }
+  if (!lcd_) {
+    if (config_.debug) Serial.println("[LCD] Could not allocate the display object");
     return DriverStatus::ReadError;
   }
 
-  // HD44780 power-up sequence with the datasheet delays: after >40 ms of
-  // stable power, latch the 0x3 wake-up nibble three times (the controller
-  // still expects an 8-bit interface here, so these are single 4-bit
-  // latches, not full bytes), then select the 4-bit interface.
-  delay(50);
-  write4Bits_(0x30, false);
-  delayMicroseconds(4500);
-  write4Bits_(0x30, false);
-  delayMicroseconds(150);
-  write4Bits_(0x30, false);
-  delayMicroseconds(150);
-  write4Bits_(0x20, false);  // Select the 4-bit interface.
-  // Function set: 4-bit data, 5x8 font, and two internal lines for every
-  // display with more than one row (4-line panels are internally 2x40).
-  sendCommand_(0x20 | (config_.rows > 1 ? 0x08 : 0x00));
-  sendCommand_(0x08);       // Display off while setting up.
-  sendCommand_(kCommandClear);
-  delayMicroseconds(2000);  // Clear and home need 1.52 ms to finish.
-  sendCommand_(kCommandEntryMode);
-  sendCommand_(0x0C);       // Display on, cursor off, blink off.
+  // begin() sets up every pin, selects the line count and leaves the
+  // display on with the cursor hidden at home.
+  lcd_->begin(config_.columns, config_.rows);
 
+  if (config_.backlightPin >= 0) {
+    pinMode(config_.backlightPin, OUTPUT);
+  }
+  backlightOn_ = config_.backlight;
+  if (config_.backlightPin >= 0) {
+    digitalWrite(config_.backlightPin,
+                 backlightOn_ == config_.backlightActiveHigh ? HIGH : LOW);
+  }
+
+  cursorColumn_ = 0;
+  cursorRow_ = 0;
   initialized_ = true;
   if (config_.debug) {
-    Serial.printf("[LCD] Initialized %ux%u display at address 0x%02X\n",
+    Serial.printf("[LCD] Initialized %ux%u display on RS %d, E %d, D4-D7 "
+                  "%d/%d/%d/%d\n",
                   static_cast<unsigned int>(config_.columns),
                   static_cast<unsigned int>(config_.rows),
-                  static_cast<unsigned int>(config_.i2cAddress));
+                  config_.rsPin, config_.enablePin,
+                  config_.d4Pin, config_.d5Pin, config_.d6Pin, config_.d7Pin);
   }
   return DriverStatus::Ok;
+}
+
+LcdDriver::~LcdDriver() {
+  delete lcd_;
 }
 
 // -------------------- Printing --------------------
@@ -150,8 +150,7 @@ LcdOutput LcdDriver::write(uint8_t value) {
 
 LcdOutput LcdDriver::clear() {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
-  if (!sendCommand_(kCommandClear)) return makeOutput_(DriverStatus::WriteError);
-  delayMicroseconds(2000);  // Clear needs 1.52 ms to finish.
+  lcd_->clear();
   cursorColumn_ = 0;
   cursorRow_ = 0;
   if (config_.debug) Serial.println("[LCD] Cleared");
@@ -160,8 +159,7 @@ LcdOutput LcdDriver::clear() {
 
 LcdOutput LcdDriver::home() {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
-  if (!sendCommand_(kCommandHome)) return makeOutput_(DriverStatus::WriteError);
-  delayMicroseconds(2000);  // Home needs 1.52 ms to finish.
+  lcd_->home();
   cursorColumn_ = 0;
   cursorRow_ = 0;
   return makeOutput_(DriverStatus::Ok);
@@ -179,7 +177,7 @@ LcdOutput LcdDriver::setCursor(uint8_t column, uint8_t row) {
     }
     return makeOutput_(DriverStatus::InvalidConfig);
   }
-  if (!moveCursorTo_(column, row)) return makeOutput_(DriverStatus::WriteError);
+  lcd_->setCursor(column, row);
   cursorColumn_ = column;
   cursorRow_ = row;
   return makeOutput_(DriverStatus::Ok);
@@ -188,32 +186,43 @@ LcdOutput LcdDriver::setCursor(uint8_t column, uint8_t row) {
 LcdOutput LcdDriver::setBacklight(bool on) {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
   backlightOn_ = on;
-  // The backlight bit rides along with every transfer, so refresh the
-  // display control byte to push the new state out.
-  if (!applyDisplayControl_()) return makeOutput_(DriverStatus::WriteError);
-  if (config_.debug) Serial.printf("[LCD] Backlight: %s\n", on ? "on" : "off");
+  if (config_.backlightPin >= 0) {
+    digitalWrite(config_.backlightPin,
+                 on == config_.backlightActiveHigh ? HIGH : LOW);
+  } else if (config_.debug) {
+    Serial.println("[LCD] No backlight pin configured; state tracked only");
+  }
   return makeOutput_(DriverStatus::Ok);
 }
 
 LcdOutput LcdDriver::setDisplay(bool on) {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
-  displayOn_ = on;
-  if (!applyDisplayControl_()) return makeOutput_(DriverStatus::WriteError);
+  if (on) {
+    lcd_->display();
+  } else {
+    lcd_->noDisplay();
+  }
   if (config_.debug) Serial.printf("[LCD] Display: %s\n", on ? "on" : "off");
   return makeOutput_(DriverStatus::Ok);
 }
 
 LcdOutput LcdDriver::setCursorVisible(bool on) {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
-  cursorVisible_ = on;
-  if (!applyDisplayControl_()) return makeOutput_(DriverStatus::WriteError);
+  if (on) {
+    lcd_->cursor();
+  } else {
+    lcd_->noCursor();
+  }
   return makeOutput_(DriverStatus::Ok);
 }
 
 LcdOutput LcdDriver::setCursorBlink(bool on) {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
-  cursorBlink_ = on;
-  if (!applyDisplayControl_()) return makeOutput_(DriverStatus::WriteError);
+  if (on) {
+    lcd_->blink();
+  } else {
+    lcd_->noBlink();
+  }
   return makeOutput_(DriverStatus::Ok);
 }
 
@@ -221,22 +230,20 @@ LcdOutput LcdDriver::createChar(uint8_t index, const uint8_t glyph[8]) {
   if (!initialized_) return makeOutput_(DriverStatus::NotInitialized);
   if (index > 7 || glyph == nullptr) return makeOutput_(DriverStatus::InvalidConfig);
 
-  // Writing to CGRAM moves the address counter, so remember the cursor
-  // and put it back when the glyph is complete.
-  const uint8_t column = cursorColumn_;
-  const uint8_t row = cursorRow_;
-  if (!sendCommand_(kCommandCgramAddress | (index << 3))) {
-    return makeOutput_(DriverStatus::WriteError);
+  // The library takes a mutable array, so copy the glyph out of the
+  // sketch's (possibly const) buffer first.
+  uint8_t glyphRows[8];
+  for (uint8_t i = 0; i < 8; ++i) glyphRows[i] = glyph[i];
+  lcd_->createChar(index, glyphRows);
+
+  // Writing the glyph leaves the controller pointing at character memory;
+  // put the cursor back where the sketch expects the next print to land.
+  lcd_->setCursor(cursorColumn_, cursorRow_);
+  if (config_.debug) {
+    Serial.printf("[LCD] Custom character %u defined\n",
+                  static_cast<unsigned int>(index));
   }
-  bool ok = true;
-  for (uint8_t i = 0; i < 8; ++i) {
-    if (!sendData_(glyph[i])) {
-      ok = false;
-      break;
-    }
-  }
-  if (ok) ok = moveCursorTo_(column, row);
-  return makeOutput_(ok ? DriverStatus::Ok : DriverStatus::WriteError);
+  return makeOutput_(DriverStatus::Ok);
 }
 
 LcdOutput LcdDriver::read() const {
@@ -244,45 +251,19 @@ LcdOutput LcdDriver::read() const {
                                   : DriverStatus::NotInitialized);
 }
 
-// -------------------- Low-level helpers --------------------
-
-bool LcdDriver::transmit_(uint8_t bits) {
-  Wire.beginTransmission(config_.i2cAddress);
-  Wire.write(bits);
-  return Wire.endTransmission() == 0;
-}
-
-bool LcdDriver::write4Bits_(uint8_t nibble, bool rs) {
-  // Move one 4-bit nibble, already placed in the high bits, and latch it
-  // with one falling edge of E. The RS and backlight bits travel in the
-  // same backpack byte alongside the data nibble.
-  const uint8_t base =
-      (nibble & 0xF0) | (rs ? kPinRS : 0) | (backlightOn_ ? kPinBacklight : 0);
-  if (!transmit_(base | kPinEN)) return false;
-  return transmit_(base & ~kPinEN);
-}
-
-bool LcdDriver::writeByte_(uint8_t value, bool rs) {
-  return write4Bits_(value & 0xF0, rs) &&
-         write4Bits_(static_cast<uint8_t>(value << 4), rs);
-}
-
-bool LcdDriver::sendCommand_(uint8_t command) {
-  return writeByte_(command, false);
-}
-
-bool LcdDriver::sendData_(uint8_t value) { return writeByte_(value, true); }
+// -------------------- Character routing --------------------
 
 bool LcdDriver::writeData_(uint8_t value) {
   // Wrap to the start of the next row when a row is full; stop at the
   // last cell of the last row and let the caller report the truncation.
+  // (Left alone, the library keeps writing into hidden DDRAM.)
   if (cursorColumn_ >= config_.columns) {
     if (cursorRow_ + 1 >= config_.rows) return false;
     cursorColumn_ = 0;
     ++cursorRow_;
-    if (!moveCursorTo_(cursorColumn_, cursorRow_)) return false;
+    lcd_->setCursor(cursorColumn_, cursorRow_);
   }
-  if (!sendData_(value)) return false;
+  lcd_->write(value);
   ++cursorColumn_;
   return true;
 }
@@ -292,29 +273,10 @@ bool LcdDriver::writeChar_(char value) {
     if (cursorRow_ + 1 >= config_.rows) return true;  // Stay put on the last row.
     cursorColumn_ = 0;
     ++cursorRow_;
-    return moveCursorTo_(cursorColumn_, cursorRow_);
+    lcd_->setCursor(cursorColumn_, cursorRow_);
+    return true;
   }
   return writeData_(static_cast<uint8_t>(value));
-}
-
-bool LcdDriver::moveCursorTo_(uint8_t column, uint8_t row) {
-  return sendCommand_(kCommandDdramAddress | (rowAddress_(row) + column));
-}
-
-bool LcdDriver::applyDisplayControl_() {
-  const uint8_t control = static_cast<uint8_t>(
-      kCommandDisplayControl | (displayOn_ ? kBitDisplayOn : 0) |
-      (cursorVisible_ ? kBitCursorOn : 0) | (cursorBlink_ ? kBitBlinkOn : 0));
-  return sendCommand_(control);
-}
-
-uint8_t LcdDriver::rowAddress_(uint8_t row) const {
-  // Row 0 starts at 0x00 and row 1 at 0x40 on every HD44780. Four-line
-  // displays continue row 2 right after row 0 and row 3 after row 1 in
-  // DDRAM, so their offset is the visible width.
-  if (row == 0) return 0x00;
-  if (row == 1) return 0x40;
-  return static_cast<uint8_t>(config_.columns + (row - 2) * 0x40);
 }
 
 LcdOutput LcdDriver::makeOutput_(DriverStatus status) const {
