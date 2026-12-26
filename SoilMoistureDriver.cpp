@@ -5,7 +5,7 @@
 DriverStatus SoilMoistureDriver::begin(const SoilMoistureConfig& config) {
   initialized_ = false;
   config_ = config;
-  if (config.pin < 0 || config.dryRaw < 0 || config.wetRaw < 0 ||
+  if (config.pin < 0 || config.pin > 255 || config.dryRaw < 0 || config.wetRaw < 0 ||
       config.dryRaw == config.wetRaw || !isfinite(config.dryThresholdPercent) ||
       config.dryThresholdPercent < 0.0f || config.dryThresholdPercent > 100.0f) {
     if (config.debug) Serial.println("[Soil] Invalid configuration");
