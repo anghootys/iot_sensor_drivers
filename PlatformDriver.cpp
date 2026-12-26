@@ -1,324 +1,249 @@
-
 #include "PlatformDriver.h"
 #include <WiFi.h>
 
-// -------------------- MQTT Topics --------------------
+// -------------------- MQTT topics --------------------
 
 namespace {
 
-    const char* TELEMETRY_TOPIC =
-        "v1/devices/me/telemetry";
+const char* TELEMETRY_TOPIC = "v1/devices/me/telemetry";
+const char* RPC_REQUEST_TOPIC = "v1/devices/me/rpc/request/+";
 
-    const char* RPC_REQUEST_TOPIC =
-        "v1/devices/me/rpc/request/+";
+// Room for larger telemetry payloads than PubSubClient's default 256 bytes.
+const uint16_t MQTT_BUFFER_SIZE = 1024;
 
-    const uint16_t MQTT_BUFFER_SIZE = 1024;
-
-
-    // Check whether a configuration string is valid
-    bool hasText(const char* value) {
-
-        return value != nullptr && value[0] != '\0';
-
-    }
-
+// True when a configuration string is present and non-empty.
+bool hasText(const char* value) {
+  return value != nullptr && value[0] != '\0';
 }
 
+bool validPort(int port) {
+  return port > 0 && port <= 65535;
+}
 
-// -------------------- Constructor --------------------
+}  // namespace
 
-PlatformDriver::PlatformDriver(
-    const HTTPConfig& httpConfig,
-    const MQTTConfig& mqttConfig
-)
-    : httpConfig_(httpConfig),
-      mqttConfig_(mqttConfig),
-      httpSecureClient_(),
-      mqttSecureClient_(),
-      httpClient_(),
-      mqttClient_(mqttSecureClient_),
-      mqttCallback_(nullptr)
-{
+// -------------------- Setup --------------------
 
-    // Set the MQTT callback handler
+DriverStatus PlatformDriver::begin(const HTTPConfig& httpConfig,
+                                   const MQTTConfig& mqttConfig) {
+  httpEnabled_ = false;
+  mqttEnabled_ = false;
+  httpConfig_ = httpConfig;
+  mqttConfig_ = mqttConfig;
+
+  // An empty address disables a transport; a transport that is configured
+  // must otherwise be complete, e.g. TLS needs a CA certificate.
+  if (hasText(httpConfig.serverAddress)) {
+    if (!hasText(httpConfig.deviceToken) || !validPort(httpConfig.port) ||
+        (httpConfig.useTls && !hasText(httpConfig.rootCACertificate))) {
+      if (httpConfig.debug) Serial.println("[HTTP] Invalid configuration");
+      return DriverStatus::InvalidConfig;
+    }
+    httpEnabled_ = true;
+  }
+  if (hasText(mqttConfig.brokerAddress)) {
+    if (!hasText(mqttConfig.deviceToken) || !validPort(mqttConfig.port) ||
+        mqttConfig.keepAliveSeconds <= 0 ||
+        mqttConfig.keepAliveSeconds > 65535 ||
+        (mqttConfig.useTls && !hasText(mqttConfig.rootCACertificate))) {
+      if (mqttConfig.debug) Serial.println("[MQTT] Invalid configuration");
+      return DriverStatus::InvalidConfig;
+    }
+    mqttEnabled_ = true;
+  }
+
+  if (!httpEnabled_ && !mqttEnabled_) {
+    Serial.println("[Platform] No transport configured");
+    return DriverStatus::InvalidConfig;
+  }
+
+  // PubSubClient keeps a reference to the client, so pick plain or TLS
+  // here, before any connection attempt. The CA certificate is installed
+  // once instead of on every connect.
+  if (mqttEnabled_) {
+    if (mqttConfig_.useTls) {
+      mqttSecureClient_.setCACert(mqttConfig_.rootCACertificate);
+      mqttClient_.setClient(mqttSecureClient_);
+    } else {
+      mqttClient_.setClient(mqttPlainClient_);
+    }
     mqttClient_.setCallback(
         [this](char* topic, byte* payload, unsigned int length) {
-
-            handleMQTTMessage(topic, payload, length);
-
-        }
-    );
-
-    // Increase the MQTT packet buffer size
+          handleMqttMessage_(topic, payload, length);
+        });
     mqttClient_.setBufferSize(MQTT_BUFFER_SIZE);
+  }
 
+  if (httpConfig_.debug) Serial.println("[HTTP] Initialized");
+  if (mqttConfig_.debug) Serial.println("[MQTT] Initialized");
+  return DriverStatus::Ok;
 }
 
+// -------------------- HTTP --------------------
 
-// -------------------- HTTP Communication --------------------
+DriverStatus PlatformDriver::sendHttpTelemetry(const String& jsonPayload) {
+  if (!httpEnabled_) return DriverStatus::NotInitialized;
+  if (WiFi.status() != WL_CONNECTED) {
+    if (httpConfig_.debug) Serial.println("[HTTP] WiFi is not connected");
+    return DriverStatus::ReadError;
+  }
 
-bool PlatformDriver::sendHttpTelemetry(
-    const String& jsonPayload
-) {
+  String url = httpConfig_.useTls ? "https://" : "http://";
+  url += httpConfig_.serverAddress;
+  url += ":";
+  url += String(httpConfig_.port);
+  url += "/api/v1/";
+  url += httpConfig_.deviceToken;
+  url += "/telemetry";
 
-    // Check WiFi connection
-    if (WiFi.status() != WL_CONNECTED) {
-        return false;
-    }
+  // HTTPClient::setTimeout takes a 16-bit value on some core versions, so
+  // clamp rather than overflow.
+  const uint16_t timeoutMs =
+      (httpConfig_.timeoutMs > 65535UL) ? 65535
+                                        : static_cast<uint16_t>(httpConfig_.timeoutMs);
+  httpClient_.setTimeout(timeoutMs);
 
-    // Validate HTTP configuration
-    if (!hasText(httpConfig_.serverAddress) ||
-        !hasText(httpConfig_.deviceToken) ||
-        !hasText(httpConfig_.rootCACertificate) ||
-        httpConfig_.port <= 0 ||
-        httpConfig_.port > 65535) {
+  bool started = httpConfig_.useTls ? httpClient_.begin(httpSecureClient_, url)
+                                    : httpClient_.begin(httpPlainClient_, url);
+  if (!started) {
+    if (httpConfig_.debug) Serial.println("[HTTP] Could not open the connection");
+    return DriverStatus::ReadError;
+  }
 
-        return false;
-    }
+  httpClient_.addHeader("Content-Type", "application/json");
+  const int responseCode = httpClient_.POST(jsonPayload);
+  httpClient_.end();
 
-    // Configure the CA certificate for HTTPS
-    httpSecureClient_.setCACert(
-        httpConfig_.rootCACertificate
-    );
-
-    // Build the ThingsBoard telemetry URL
-    String url = "https://";
-    url += httpConfig_.serverAddress;
-    url += ":";
-    url += String(httpConfig_.port);
-    url += "/api/v1/";
-    url += httpConfig_.deviceToken;
-    url += "/telemetry";
-
-    // Set HTTP timeout
-    if (httpConfig_.timeout > 0) {
-
-        uint16_t timeoutMs =
-            (httpConfig_.timeout > 65535UL)
-            ? 65535
-            : static_cast<uint16_t>(httpConfig_.timeout);
-
-        httpClient_.setTimeout(timeoutMs);
-
-    }
-
-    // Start the HTTPS connection
-    if (!httpClient_.begin(httpSecureClient_, url)) {
-        return false;
-    }
-
-    // Set JSON content type
-    httpClient_.addHeader(
-        "Content-Type",
-        "application/json"
-    );
-
-    // Send telemetry data
-    int responseCode = httpClient_.POST(jsonPayload);
-
-    // Close the HTTP connection
-    httpClient_.end();
-
-    // Check whether the request was successful
-    return responseCode >= 200 && responseCode < 300;
-
+  const bool accepted = responseCode >= 200 && responseCode < 300;
+  if (httpConfig_.debug) {
+    Serial.printf("[HTTP] Telemetry POST: %d (%s)\n", responseCode,
+                  accepted ? "accepted" : "rejected");
+  }
+  return accepted ? DriverStatus::Ok : DriverStatus::ReadError;
 }
 
+// -------------------- MQTT connection --------------------
 
-// -------------------- MQTT Connection --------------------
+DriverStatus PlatformDriver::connectMqtt() {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
+  if (mqttClient_.connected()) return DriverStatus::Ok;
+  if (WiFi.status() != WL_CONNECTED) {
+    if (mqttConfig_.debug) Serial.println("[MQTT] WiFi is not connected");
+    return DriverStatus::ReadError;
+  }
 
-bool PlatformDriver::connectMQTT() {
+  // Setting server and keep-alive on every attempt keeps the driver
+  // correct even if the sketch changed the config between calls.
+  mqttClient_.setServer(mqttConfig_.brokerAddress, mqttConfig_.port);
+  mqttClient_.setKeepAlive(static_cast<uint16_t>(mqttConfig_.keepAliveSeconds));
 
-    // Return if MQTT is already connected
-    if (mqttClient_.connected()) {
-        return true;
+  // ThingsBoard authenticates devices with the access token as username;
+  // when the sketch left the client id empty, the token works there too.
+  const char* clientId = hasText(mqttConfig_.clientID) ? mqttConfig_.clientID
+                                                       : mqttConfig_.deviceToken;
+  if (!mqttClient_.connect(clientId, mqttConfig_.deviceToken, "")) {
+    if (mqttConfig_.debug) {
+      Serial.printf("[MQTT] Connect failed, state: %d\n", mqttClient_.state());
     }
+    return DriverStatus::ReadError;
+  }
 
-    // Check WiFi connection
-    if (WiFi.status() != WL_CONNECTED) {
-        return false;
+  if (mqttConfig_.debug) {
+    Serial.printf("[MQTT] Connected to %s:%d as \"%s\"\n",
+                  mqttConfig_.brokerAddress, mqttConfig_.port, clientId);
+  }
+  return DriverStatus::Ok;
+}
+
+bool PlatformDriver::isMqttConnected() const { return mqttClient_.connected(); }
+
+void PlatformDriver::disconnectMqtt() {
+  if (mqttConfig_.debug && mqttClient_.connected()) {
+    Serial.println("[MQTT] Closing the connection");
+  }
+  mqttClient_.disconnect();
+}
+
+// -------------------- MQTT publishing --------------------
+
+DriverStatus PlatformDriver::sendMqttTelemetry(const String& jsonPayload) {
+  return publishMqtt(TELEMETRY_TOPIC, jsonPayload);
+}
+
+DriverStatus PlatformDriver::publishMqtt(const char* topic,
+                                         const String& payload) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
+  if (!hasText(topic)) return DriverStatus::InvalidConfig;
+  if (!mqttClient_.connected()) {
+    if (mqttConfig_.debug) Serial.println("[MQTT] Publish failed: not connected");
+    return DriverStatus::ReadError;
+  }
+  if (!mqttClient_.publish(topic, payload.c_str())) {
+    if (mqttConfig_.debug) Serial.printf("[MQTT] Publish to %s failed\n", topic);
+    return DriverStatus::WriteError;
+  }
+  if (mqttConfig_.debug) {
+    Serial.printf("[MQTT] Published %u bytes to %s\n",
+                  static_cast<unsigned int>(payload.length()), topic);
+  }
+  return DriverStatus::Ok;
+}
+
+// -------------------- MQTT subscriptions --------------------
+
+DriverStatus PlatformDriver::subscribeMqtt(const char* topic) {
+  if (!mqttEnabled_) return DriverStatus::NotInitialized;
+  if (!hasText(topic)) return DriverStatus::InvalidConfig;
+  if (!mqttClient_.connected()) {
+    if (mqttConfig_.debug) Serial.println("[MQTT] Subscribe failed: not connected");
+    return DriverStatus::ReadError;
+  }
+  if (!mqttClient_.subscribe(topic)) {
+    if (mqttConfig_.debug) Serial.printf("[MQTT] Subscribe to %s failed\n", topic);
+    return DriverStatus::WriteError;
+  }
+  if (mqttConfig_.debug) Serial.printf("[MQTT] Subscribed to %s\n", topic);
+  return DriverStatus::Ok;
+}
+
+void PlatformDriver::setMqttCallback(MqttMessageCallback callback) {
+  mqttCallback_ = callback;
+}
+
+// -------------------- ThingsBoard helpers --------------------
+
+DriverStatus PlatformDriver::subscribeMqttAttributes() {
+  return subscribeMqtt("v1/devices/me/attributes");
+}
+
+DriverStatus PlatformDriver::subscribeMqttRpc() {
+  return subscribeMqtt(RPC_REQUEST_TOPIC);
+}
+
+DriverStatus PlatformDriver::sendMqttRpcResponse(unsigned int requestId,
+                                                 const String& jsonPayload) {
+  String responseTopic = "v1/devices/me/rpc/response/";
+  responseTopic += String(requestId);
+  return publishMqtt(responseTopic.c_str(), jsonPayload);
+}
+
+// -------------------- Incoming messages --------------------
+
+void PlatformDriver::handleMqttMessage_(char* topic, byte* payload,
+                                        unsigned int length) {
+  if (mqttCallback_ == nullptr) {
+    if (mqttConfig_.debug) {
+      Serial.printf("[MQTT] Message on %s, but no callback is set\n", topic);
     }
-
-    // Validate MQTT configuration
-    if (!hasText(mqttConfig_.brokerAddress) ||
-        !hasText(mqttConfig_.deviceToken) ||
-        !hasText(mqttConfig_.clientID) ||
-        !hasText(mqttConfig_.rootCACertificate) ||
-        mqttConfig_.port <= 0 ||
-        mqttConfig_.port > 65535 ||
-        mqttConfig_.keepAlive <= 0 ||
-        mqttConfig_.keepAlive > 65535) {
-
-        return false;
-    }
-
-    // Configure the CA certificate for MQTTS
-    mqttSecureClient_.setCACert(
-        mqttConfig_.rootCACertificate
-    );
-
-    // Configure MQTT broker
-    mqttClient_.setServer(
-        mqttConfig_.brokerAddress,
-        mqttConfig_.port
-    );
-
-    // Set MQTT keep-alive interval
-    mqttClient_.setKeepAlive(
-        static_cast<uint16_t>(mqttConfig_.keepAlive)
-    );
-
-    // Connect using the device access token
-    return mqttClient_.connect(
-        mqttConfig_.clientID,
-        mqttConfig_.deviceToken,
-        ""
-    );
-
+    return;
+  }
+  mqttCallback_(topic, payload, length);
 }
 
-
-// -------------------- MQTT Connection Status --------------------
-
-bool PlatformDriver::isMQTTConnected() {
-
-    return mqttClient_.connected();
-
-}
-
-
-// -------------------- MQTT Communication --------------------
-
-bool PlatformDriver::sendMqttTelemetry(
-    const String& jsonPayload
-) {
-
-    // Publish telemetry to the standard ThingsBoard topic
-    return publishMQTT(
-        TELEMETRY_TOPIC,
-        jsonPayload
-    );
-
-}
-
-
-bool PlatformDriver::publishMQTT(
-    const char* topic,
-    const String& payload
-) {
-
-    // Check MQTT connection
-    if (!mqttClient_.connected()) {
-        return false;
-    }
-
-    // Validate topic
-    if (!hasText(topic)) {
-        return false;
-    }
-
-    // Publish the message
-    return mqttClient_.publish(
-        topic,
-        payload.c_str()
-    );
-
-}
-
-
-bool PlatformDriver::subscribeMQTT(
-    const char* topic
-) {
-
-    // Check MQTT connection
-    if (!mqttClient_.connected()) {
-        return false;
-    }
-
-    // Validate topic
-    if (!hasText(topic)) {
-        return false;
-    }
-
-    // Subscribe to the requested topic
-    return mqttClient_.subscribe(topic);
-
-}
-
-
-// -------------------- RPC Communication --------------------
-
-bool PlatformDriver::subscribeMqttRPC() {
-
-    // Subscribe to server-side RPC requests
-    return subscribeMQTT(RPC_REQUEST_TOPIC);
-
-}
-
-
-bool PlatformDriver::sendMqttRPCResponse(
-    unsigned int requestId,
-    const String& jsonPayload
-) {
-
-    // Build the RPC response topic
-    String responseTopic =
-        "v1/devices/me/rpc/response/";
-
-    responseTopic += String(requestId);
-
-    // Publish the RPC response
-    return publishMQTT(
-        responseTopic.c_str(),
-        jsonPayload
-    );
-
-}
-
-
-// -------------------- MQTT Callback --------------------
-
-void PlatformDriver::setMQTTCallback(
-    MqttMessageCallback callback
-) {
-
-    mqttCallback_ = callback;
-
-}
-
-
-// -------------------- Internal MQTT Message Handler --------------------
-
-void PlatformDriver::handleMQTTMessage(
-    char* topic,
-    byte* payload,
-    unsigned int length
-) {
-
-    // Check whether a callback has been registered
-    if (mqttCallback_ == nullptr) {
-        return;
-    }
-
-    // Pass the received message to the main program
-    mqttCallback_(
-        topic,
-        payload,
-        length
-    );
-
-}
-
-
-// -------------------- MQTT Loop --------------------
+// -------------------- Main loop --------------------
 
 void PlatformDriver::loop() {
-
-    // Process incoming MQTT messages
-    if (mqttClient_.connected()) {
-
-        mqttClient_.loop();
-
-    }
-
+  // PubSubClient checks the connection itself; calling it while offline is
+  // harmless and keeps reconnect handling in one place (connectMqtt()).
+  mqttClient_.loop();
 }

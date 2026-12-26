@@ -1,156 +1,144 @@
-
 #ifndef PLATFORM_DRIVER_H
 #define PLATFORM_DRIVER_H
 
-#include <Arduino.h>
+#include "DriverCommon.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <PubSubClient.h>
 
+// -------------------- HTTP configuration --------------------
 
-// -------------------- HTTP Configuration --------------------
-
+// Settings for the HTTPS telemetry endpoint (ThingsBoard-style
+// /api/v1/<device token>/telemetry). A transport whose address is empty
+// counts as disabled: its methods then report NotInitialized instead of
+// trying to connect.
 struct HTTPConfig {
-
-    const char* serverAddress;
-    int port;
-    const char* deviceToken;
-    unsigned long timeout;
-    const char* rootCACertificate;
-
+  const char* serverAddress = "";           // Host, e.g. "thingsboard.example.com".
+  int port = 443;                           // 443 with TLS, 80 without.
+  const char* deviceToken = "";             // Device access token, used in the URL.
+  const char* rootCACertificate = nullptr;  // PEM string; required when useTls is true.
+  unsigned long timeoutMs = 10000;          // Request timeout in milliseconds.
+  bool useTls = true;                       // Set false for plain HTTP on trusted networks.
+  bool debug = false;                       // Print labeled diagnostics.
 };
 
+// -------------------- MQTT configuration --------------------
 
-// -------------------- MQTT Configuration --------------------
-
+// Settings for the MQTT connection, where the device access token is sent
+// as the MQTT username. An empty brokerAddress disables the transport.
 struct MQTTConfig {
-
-    const char* brokerAddress;
-    int port;
-    const char* deviceToken;
-    const char* clientID;
-    int keepAlive;
-    const char* rootCACertificate;
-
+  const char* brokerAddress = "";           // Broker host.
+  int port = 8883;                          // 8883 with TLS, 1883 without.
+  const char* deviceToken = "";             // Sent as the MQTT username.
+  const char* clientID = "";                // Falls back to the device token when empty.
+  int keepAliveSeconds = 60;                // MQTT keep-alive interval in seconds.
+  const char* rootCACertificate = nullptr;  // PEM string; required when useTls is true.
+  bool useTls = true;                       // Set false for a plain local broker.
+  bool debug = false;                       // Print labeled diagnostics.
 };
 
+// -------------------- MQTT callback --------------------
 
-// -------------------- MQTT Callback --------------------
-
-// Function type used to pass received MQTT messages
-// from PlatformDriver to the main program.
-
+// Receives every message that arrives on a subscribed topic, so the sketch
+// can react to server-sent commands and attribute updates.
 using MqttMessageCallback =
     void (*)(const char* topic,
              const byte* payload,
              unsigned int length);
 
+// -------------------- Platform driver --------------------
 
-// -------------------- Platform Driver --------------------
-
+// Sends telemetry over HTTP or MQTT and receives server-sent messages.
+//
+// Follows the shared driver pattern: call begin() once with both
+// configurations, then drive the driver from the sketch's loop() with
+// connectMqtt() (safe to call repeatedly) and loop().
+//
+// Status mapping for the MQTT methods: connect/WiFi failures report
+// ReadError, while a publish or subscribe that the broker rejects reports
+// WriteError.
 class PlatformDriver {
+ public:
+  PlatformDriver() = default;
+  PlatformDriver(const PlatformDriver&) = delete;
+  PlatformDriver& operator=(const PlatformDriver&) = delete;
 
-public:
+  // Validates both configurations and prepares the clients. A transport
+  // with an empty address is left disabled; an inconsistent configuration
+  // (e.g. TLS without a CA certificate) returns InvalidConfig. Network
+  // work happens later in connectMqtt() and sendHttpTelemetry().
+  DriverStatus begin(const HTTPConfig& httpConfig, const MQTTConfig& mqttConfig);
 
-    // Constructor
-    PlatformDriver(
-        const HTTPConfig& httpConfig,
-        const MQTTConfig& mqttConfig
-    );
+  // -------------------- HTTP --------------------
 
+  // POSTs a JSON payload to the configured telemetry endpoint. Reports
+  // ReadError when the request could not be completed or the server did
+  // not answer with 2xx.
+  DriverStatus sendHttpTelemetry(const String& jsonPayload);
 
-    // -------------------- HTTP Communication --------------------
+  // -------------------- MQTT connection --------------------
 
-    // Send telemetry data using HTTPS
-    bool sendHttpTelemetry(const String& jsonPayload);
+  // Connects to the broker and returns Ok when connected. Safe to call
+  // repeatedly: it returns Ok immediately if the connection is already up.
+  DriverStatus connectMqtt();
+  bool isMqttConnected() const;
+  // Closes the MQTT connection.
+  void disconnectMqtt();
 
+  // -------------------- MQTT publishing --------------------
 
-    // -------------------- MQTT Connection --------------------
+  // Publishes telemetry JSON to the standard ThingsBoard telemetry topic.
+  DriverStatus sendMqttTelemetry(const String& jsonPayload);
+  // Publishes an arbitrary payload to an arbitrary topic.
+  DriverStatus publishMqtt(const char* topic, const String& payload);
 
-    // Connect to the MQTT broker using TLS
-    bool connectMQTT();
+  // -------------------- MQTT subscriptions --------------------
 
-    // Check MQTT connection status
-    bool isMQTTConnected();
+  // Receives messages published to a topic through the callback set with
+  // setMqttCallback(). Call after connectMqtt() has succeeded.
+  DriverStatus subscribeMqtt(const char* topic);
+  // Registers the function that receives incoming MQTT messages.
+  void setMqttCallback(MqttMessageCallback callback);
 
+  // -------------------- ThingsBoard helpers --------------------
 
-    // -------------------- MQTT Communication --------------------
+  // Subscribes to shared attribute updates (v1/devices/me/attributes).
+  DriverStatus subscribeMqttAttributes();
+  // Subscribes to server-side RPC requests (v1/devices/me/rpc/request/+).
+  DriverStatus subscribeMqttRpc();
+  // Replies to an RPC request on the matching response topic.
+  DriverStatus sendMqttRpcResponse(unsigned int requestId,
+                                   const String& jsonPayload);
 
-    // Send telemetry data to the standard ThingsBoard topic
-    bool sendMqttTelemetry(const String& jsonPayload);
+  // -------------------- Main loop --------------------
 
-    // Publish a message to a specified MQTT topic
-    bool publishMQTT(
-        const char* topic,
-        const String& payload
-    );
+  // Pumps the MQTT client so incoming messages are delivered to the
+  // callback. Call it from the sketch's loop().
+  void loop();
 
-    // Subscribe to a specified MQTT topic
-    bool subscribeMQTT(const char* topic);
+ private:
+  // -------------------- Configuration --------------------
 
+  HTTPConfig httpConfig_;
+  MQTTConfig mqttConfig_;
+  bool httpEnabled_ = false;  // True when begin() accepted the HTTP config.
+  bool mqttEnabled_ = false;  // True when begin() accepted the MQTT config.
 
-    // -------------------- RPC Communication --------------------
+  // -------------------- Network clients --------------------
 
-    // Subscribe to ThingsBoard RPC requests
-    bool subscribeMqttRPC();
+  // Plain clients for non-TLS connections; secure clients are used when
+  // the matching config sets useTls.
+  WiFiClient httpPlainClient_;
+  WiFiClientSecure httpSecureClient_;
+  WiFiClient mqttPlainClient_;
+  WiFiClientSecure mqttSecureClient_;
 
-    // Send a response to an RPC request
-    bool sendMqttRPCResponse(
-        unsigned int requestId,
-        const String& jsonPayload
-    );
+  HTTPClient httpClient_;
+  PubSubClient mqttClient_;
+  MqttMessageCallback mqttCallback_ = nullptr;
 
-
-    // -------------------- MQTT Callback --------------------
-
-    // Set the function that receives incoming MQTT messages
-    void setMQTTCallback(MqttMessageCallback callback);
-
-
-    // -------------------- Main Loop --------------------
-
-    // Process incoming MQTT messages
-    // Must be called repeatedly inside the main loop
-    void loop();
-
-
-private:
-
-    // -------------------- Configuration --------------------
-
-    HTTPConfig httpConfig_;
-    MQTTConfig mqttConfig_;
-
-
-    // -------------------- Secure Network Clients --------------------
-
-    // Secure client used for HTTPS communication
-    WiFiClientSecure httpSecureClient_;
-
-    // Secure client used for MQTTS communication
-    WiFiClientSecure mqttSecureClient_;
-
-
-    // -------------------- Communication Objects --------------------
-
-    HTTPClient httpClient_;
-
-    PubSubClient mqttClient_;
-
-
-    // -------------------- MQTT Callback --------------------
-
-    // Stores the callback function provided by the main program
-    MqttMessageCallback mqttCallback_;
-
-
-    // Handles incoming MQTT messages internally
-    void handleMQTTMessage(
-        char* topic,
-        byte* payload,
-        unsigned int length
-    );
-
+  // Forwards an incoming MQTT message to the sketch's callback.
+  void handleMqttMessage_(char* topic, byte* payload, unsigned int length);
 };
 
 #endif
